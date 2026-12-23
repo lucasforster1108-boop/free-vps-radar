@@ -67,7 +67,17 @@ def classify(target, body):
 
     Raises ValueError on a malformed target / unparsable body.
     """
+    if not body or not body.strip():
+        raise ValueError("empty response")
     mode = target.get("mode")
+    if mode in ("keyword_present", "keyword_absent"):
+        if not isinstance(target.get("keyword"), str) or not target["keyword"].strip():
+            raise ValueError("keyword must be a nonempty string")
+        # Optional stable page marker detects unrelated landing or error pages.
+        marker = target.get("required_text")
+        if marker and marker not in body:
+            raise ValueError("required_text missing from response")
+
 
     if mode == "keyword_absent":
         keyword = target["keyword"]
@@ -123,7 +133,7 @@ def send_telegram(text):
             resp.read()
         return True
     except Exception as exc:  # noqa: BLE001 - notification must never crash the run
-        log(f"Telegram send failed: {exc}")
+        log(f"Telegram send failed: {type(exc).__name__}")
         return False
 
 
@@ -136,7 +146,10 @@ def notify(target, dry_run=False, send_fn=send_telegram):
         log(f"[dry-run] WOULD notify: {text}")
         return
     log(f"ALERT: {text}")
-    send_fn(text)
+    if send_fn is send_telegram and not (os.getenv("TG_BOT_TOKEN") and os.getenv("TG_CHAT_ID")):
+        log("Telegram not configured; console alert only.")
+        return True
+    return send_fn(text)
 
 
 def load_state(path):
@@ -181,7 +194,14 @@ def run_once(config, state, *, dry_run=False, notify_first=False,
                 log(f"[{name}] in-stock on first sight; not notifying "
                     f"(pass --notify-first to change this).")
             else:
-                notify(target, dry_run=dry_run, send_fn=send_fn)
+                try:
+                    sent = notify(target, dry_run=dry_run, send_fn=send_fn)
+                except Exception as exc:
+                    log(f"[{name}] notification error: {type(exc).__name__}")
+                    sent = False
+                if sent is False:
+                    log(f"[{name}] notification failed; retry if still in stock next pass.")
+                    continue
                 notified.append(name)
         if not dry_run:
             state[name] = result
@@ -216,7 +236,7 @@ def main(argv=None):
         ok = send_telegram("✅ free-vps-radar 测试消息：通知通道正常。")
         log("Test message sent." if ok else
             "Test message NOT sent (see log above).")
-        return 0
+        return 0 if ok else 1
 
     try:
         config = load_config(args.config)
